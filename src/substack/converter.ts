@@ -8,6 +8,7 @@ import {
   InlineContent,
   ParagraphBlock,
   HeaderBlock,
+  ListItemBlock,
   BulletListBlock,
   OrderedListBlock,
   CodeBlock,
@@ -22,6 +23,16 @@ import {
 const ESCAPED_ASTERISK = "\x00ESCAPED_ASTERISK\x00";
 const ESCAPED_BRACKET_OPEN = "\x00ESCAPED_BRACKET_OPEN\x00";
 const ESCAPED_BRACKET_CLOSE = "\x00ESCAPED_BRACKET_CLOSE\x00";
+
+interface ParsedListLine {
+  lineIndex: number;
+  markerIndent: number;
+  contentIndent: number;
+  ordered: boolean;
+  content: string;
+}
+
+type ListBlock = BulletListBlock | OrderedListBlock;
 
 /**
  * Builder class for creating Substack JSON blocks
@@ -53,23 +64,24 @@ class BlockBuilder {
     };
   }
 
-  unorderedList(items: InlineContent[][]): BulletListBlock {
+  listItem(content: InlineContent[]): ListItemBlock {
     return {
-      type: "bulletList",
-      content: items.map((itemContent) => ({
-        type: "listItem" as const,
-        content: [this.paragraph(itemContent)]
-      }))
+      type: "listItem",
+      content: [this.paragraph(content)]
     };
   }
 
-  orderedList(items: InlineContent[][]): OrderedListBlock {
+  unorderedList(items: ListItemBlock[]): BulletListBlock {
+    return {
+      type: "bulletList",
+      content: items
+    };
+  }
+
+  orderedList(items: ListItemBlock[]): OrderedListBlock {
     return {
       type: "orderedList",
-      content: items.map((itemContent) => ({
-        type: "listItem" as const,
-        content: [this.paragraph(itemContent)]
-      }))
+      content: items
     };
   }
 
@@ -303,15 +315,7 @@ export class MarkdownConverter {
     lines: string[],
     start: number
   ): { block: BulletListBlock | OrderedListBlock | null; nextIndex: number } {
-    const firstLine = lines[start];
-    if (!firstLine) {
-      return { block: null, nextIndex: start + 1 };
-    }
-
-    // Determine list type
-    const isOrdered = /^\d+\.\s/.test(firstLine.trim());
-
-    const items: InlineContent[][] = [];
+    const listLines: ParsedListLine[] = [];
     let i = start;
 
     while (i < lines.length) {
@@ -321,50 +325,134 @@ export class MarkdownConverter {
         continue;
       }
 
-      const trimmedLine = line.trim();
-      if (!trimmedLine) {
-        // Empty line might end the list
-        const nextLine = lines[i + 1];
+      if (!line.trim()) {
+        let nextIndex = i + 1;
+        while (nextIndex < lines.length && !lines[nextIndex]?.trim()) {
+          nextIndex++;
+        }
+
+        const nextLine = lines[nextIndex];
         if (
           nextLine === undefined ||
-          !/^(\*|-|\+|\d+\.)\s/.test(nextLine.trim())
+          !this.parseListLine(nextLine, nextIndex)
         ) {
           break;
         }
-        i++;
+
+        i = nextIndex;
         continue;
       }
 
-      // Check if this line is a list item
-      let match: RegExpMatchArray | null;
-      if (isOrdered) {
-        match = trimmedLine.match(/^\d+\.\s+(.+)$/);
-      } else {
-        match = trimmedLine.match(/^(\*|-|\+)\s+(.+)$/);
-      }
-
-      if (match) {
-        const content = isOrdered ? match[1] : match[2];
-        if (content) {
-          // Parse inline formatting for list items
-          const parsedContent = this.parseInlineFormatting(content);
-          items.push(parsedContent);
+      const parsedLine = this.parseListLine(line, i);
+      if (!parsedLine) {
+        const previousLine = listLines[listLines.length - 1];
+        if (
+          previousLine &&
+          line.trim() &&
+          this.getIndentWidth(line) >= previousLine.contentIndent
+        ) {
+          previousLine.content += ` ${line.trim()}`;
+          i++;
+          continue;
         }
-        i++;
-      } else {
         break;
       }
+
+      listLines.push(parsedLine);
+      i++;
     }
 
-    if (items.length > 0) {
-      if (isOrdered) {
-        return { block: this.builder.orderedList(items), nextIndex: i };
-      } else {
-        return { block: this.builder.unorderedList(items), nextIndex: i };
+    const firstListLine = listLines[0];
+    if (!firstListLine) {
+      return { block: null, nextIndex: start + 1 };
+    }
+
+    const parsedList = this.buildList(
+      listLines,
+      0,
+      firstListLine.markerIndent,
+      firstListLine.ordered
+    );
+    const unconsumedLine = listLines[parsedList.nextItem];
+
+    return {
+      block: parsedList.block,
+      nextIndex: unconsumedLine?.lineIndex ?? i
+    };
+  }
+
+  private parseListLine(
+    line: string,
+    lineIndex: number
+  ): ParsedListLine | null {
+    const match = line.match(/^([ \t]*)((?:\d+\.)|[-+*])([ \t]+)(.+)$/);
+    if (!match || !match[2] || !match[4]) {
+      return null;
+    }
+
+    const markerIndent = this.getIndentWidth(match[1] ?? "");
+    return {
+      lineIndex,
+      markerIndent,
+      contentIndent:
+        markerIndent + match[2].length + this.getIndentWidth(match[3] ?? ""),
+      ordered: /^\d+\.$/.test(match[2]),
+      content: match[4]
+    };
+  }
+
+  private getIndentWidth(text: string): number {
+    const leadingWhitespace = text.match(/^[ \t]*/)?.[0] ?? "";
+    return leadingWhitespace.replace(/\t/g, "    ").length;
+  }
+
+  private buildList(
+    lines: ParsedListLine[],
+    start: number,
+    minimumIndent: number,
+    ordered: boolean
+  ): { block: ListBlock; nextItem: number } {
+    const items: ListItemBlock[] = [];
+    let i = start;
+
+    while (i < lines.length) {
+      const line = lines[i];
+      if (
+        !line ||
+        line.markerIndent < minimumIndent ||
+        line.ordered !== ordered
+      ) {
+        break;
       }
+
+      const listItem = this.builder.listItem(
+        this.parseInlineFormatting(line.content)
+      );
+      i++;
+
+      while (i < lines.length) {
+        const nestedLine = lines[i];
+        if (!nestedLine || nestedLine.markerIndent < line.contentIndent) {
+          break;
+        }
+
+        const nestedList = this.buildList(
+          lines,
+          i,
+          line.contentIndent,
+          nestedLine.ordered
+        );
+        listItem.content.push(nestedList.block);
+        i = nestedList.nextItem;
+      }
+
+      items.push(listItem);
     }
 
-    return { block: null, nextIndex: start + 1 };
+    const block = ordered
+      ? this.builder.orderedList(items)
+      : this.builder.unorderedList(items);
+    return { block, nextItem: i };
   }
 
   private parseParagraph(

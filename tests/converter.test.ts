@@ -245,6 +245,215 @@ describe("MarkdownConverter", () => {
         }
       }
     });
+
+    it("should preserve nested unordered list hierarchy", () => {
+      const markdown = `- **14 · Ca**
+    - **Element:** CAP
+    - **Family:** Distribution
+    - **Status:** Impossibility theorem
+    - **Boundary or behavior:** Partition tradeoff
+    - **Engineering response:** Choose where operations may fail
+    - **Engineering in operation:** The minority refuses writes
+
+- **15 · Pa**
+    - **Element:** PACELC
+    - **Family:** Distribution
+    - **Status:** Design framework
+    - **Boundary or behavior:** Latency-consistency tradeoff
+    - **Engineering response:** Place replicas intentionally
+    - **Engineering in operation:** Local quorum waits for two replicas`;
+
+      const result = converter.convert(markdown);
+
+      expect(result.content).toHaveLength(1);
+      const rootList = result.content[0];
+      expect(rootList?.type).toBe("bulletList");
+      if (rootList?.type !== "bulletList") {
+        throw new Error("Expected a root bullet list");
+      }
+
+      expect(rootList.content).toHaveLength(2);
+      expect(rootList.content[0]).toMatchObject({
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "text",
+                text: "14 · Ca",
+                marks: [{ type: "strong" }],
+              },
+            ],
+          },
+          { type: "bulletList" },
+        ],
+      });
+      expect(rootList.content[1]).toMatchObject({
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "text",
+                text: "15 · Pa",
+                marks: [{ type: "strong" }],
+              },
+            ],
+          },
+          { type: "bulletList" },
+        ],
+      });
+
+      const capDetails = rootList.content[0]?.content[1];
+      const pacelcDetails = rootList.content[1]?.content[1];
+      if (
+        capDetails?.type !== "bulletList" ||
+        pacelcDetails?.type !== "bulletList"
+      ) {
+        throw new Error("Expected nested detail lists");
+      }
+      expect(capDetails.content).toHaveLength(6);
+      expect(pacelcDetails.content).toHaveLength(6);
+      const detailText = (item: (typeof capDetails.content)[number]) => {
+        const paragraph = item.content[0];
+        if (paragraph?.type !== "paragraph") {
+          throw new Error("Expected a detail paragraph");
+        }
+        return paragraph.content
+          .map((node) => (node.type === "text" ? node.text : ""))
+          .join("");
+      };
+      expect(capDetails.content.map(detailText)).toEqual([
+        "Element: CAP",
+        "Family: Distribution",
+        "Status: Impossibility theorem",
+        "Boundary or behavior: Partition tradeoff",
+        "Engineering response: Choose where operations may fail",
+        "Engineering in operation: The minority refuses writes",
+      ]);
+      expect(pacelcDetails.content.map(detailText)).toEqual([
+        "Element: PACELC",
+        "Family: Distribution",
+        "Status: Design framework",
+        "Boundary or behavior: Latency-consistency tradeoff",
+        "Engineering response: Place replicas intentionally",
+        "Engineering in operation: Local quorum waits for two replicas",
+      ]);
+      for (const detail of [...capDetails.content, ...pacelcDetails.content]) {
+        const paragraph = detail.content[0];
+        if (paragraph?.type !== "paragraph") {
+          throw new Error("Expected a detail paragraph");
+        }
+        expect(paragraph.content[0]).toMatchObject({
+          marks: [{ type: "strong" }],
+        });
+      }
+    });
+
+    it("should return to the correct level after three levels of nesting", () => {
+      const result = converter.convert(
+        "- Parent\n  - Child\n    - Grandchild\n- Sibling",
+      );
+
+      const rootList = result.content[0];
+      if (rootList?.type !== "bulletList") {
+        throw new Error("Expected a root bullet list");
+      }
+      const childList = rootList.content[0]?.content[1];
+      if (childList?.type !== "bulletList") {
+        throw new Error("Expected a child bullet list");
+      }
+      const grandchildList = childList.content[0]?.content[1];
+      if (grandchildList?.type !== "bulletList") {
+        throw new Error("Expected a grandchild bullet list");
+      }
+
+      expect(grandchildList.content[0]).toMatchObject({
+        content: [{ content: [{ text: "Grandchild" }] }],
+      });
+      expect(rootList.content).toHaveLength(2);
+      expect(rootList.content[1]).toMatchObject({
+        content: [{ content: [{ text: "Sibling" }] }],
+      });
+    });
+
+    it("should preserve mixed nested list types", () => {
+      const result = converter.convert(
+        "- Parent\n  1. First\n  2. Second\n- Sibling",
+      );
+
+      expect(result.content).toMatchObject([
+        {
+          type: "bulletList",
+          content: [
+            {
+              type: "listItem",
+              content: [
+                { type: "paragraph" },
+                {
+                  type: "orderedList",
+                  content: [{ type: "listItem" }, { type: "listItem" }],
+                },
+              ],
+            },
+            { type: "listItem" },
+          ],
+        },
+      ]);
+    });
+
+    it("should keep wrapped child content inside the nested list", () => {
+      const result = converter.convert(
+        "- Parent\n    - Child line one\n      continued child text\n    - Child two\n- Next",
+      );
+
+      const rootList = result.content[0];
+      if (rootList?.type !== "bulletList") {
+        throw new Error("Expected a root bullet list");
+      }
+      const childList = rootList.content[0]?.content[1];
+      if (childList?.type !== "bulletList") {
+        throw new Error("Expected a child bullet list");
+      }
+
+      expect(result.content).toHaveLength(1);
+      expect(rootList.content).toHaveLength(2);
+      expect(childList.content).toHaveLength(2);
+      expect(childList.content[0]).toMatchObject({
+        content: [
+          {
+            content: [{ text: "Child line one continued child text" }],
+          },
+        ],
+      });
+    });
+
+    it("should normalize equivalent child indentation", () => {
+      const result = converter.convert(
+        "- Parent\n    - Child one\n  - Child two\n- Sibling",
+      );
+
+      const rootList = result.content[0];
+      if (rootList?.type !== "bulletList") {
+        throw new Error("Expected a root bullet list");
+      }
+      const childLists = rootList.content[0]?.content.filter(
+        (block) => block.type === "bulletList",
+      );
+
+      expect(childLists).toHaveLength(1);
+      expect(childLists?.[0]?.content).toHaveLength(2);
+      expect(rootList.content).toHaveLength(2);
+    });
+
+    it("should keep adjacent root lists with different marker types separate", () => {
+      const result = converter.convert("- Bullet\n1. Ordered");
+
+      expect(result.content.map((block) => block.type)).toEqual([
+        "bulletList",
+        "orderedList",
+      ]);
+    });
   });
 
   describe("blockquotes", () => {

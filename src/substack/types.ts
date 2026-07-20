@@ -44,7 +44,7 @@ export interface HeaderBlock {
 // List item blocks (Tiptap format)
 export interface ListItemBlock {
   type: "listItem";
-  content: ParagraphBlock[];
+  content: Array<ParagraphBlock | BulletListBlock | OrderedListBlock>;
 }
 
 // List blocks (Tiptap format)
