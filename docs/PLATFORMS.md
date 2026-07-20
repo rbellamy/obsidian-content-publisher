@@ -38,8 +38,29 @@ section: 12345      # Section ID (optional)
 - Multi-publication support
 - Local image upload to Substack CDN
 - Markdown conversion (headers, lists, code blocks, etc.)
+- Native Substack footnotes
 - Save as draft or publish directly
 - Optional WordPress link in footer
+
+### Footnotes
+
+Reference footnotes can use numeric or named labels. They are numbered in the
+order they appear in the article and published as native Substack footnotes.
+
+```markdown
+A supported claim.[^source]
+
+[^source]: See [the source](https://example.com).
+```
+
+Obsidian's inline footnote syntax is also supported:
+
+```markdown
+A sentence with a short aside.^[This is the inline footnote.]
+```
+
+Indent continuation lines by at least two spaces to write a multiline
+definition. Bold, italic, code, and links are preserved inside footnotes.
 
 ---
 

@@ -23,8 +23,16 @@ export interface HardBreak {
   type: "hardBreak";
 }
 
+// Inline reference to a footnote block
+export interface FootnoteAnchor {
+  type: "footnoteAnchor";
+  attrs: {
+    number: number;
+  };
+}
+
 // Content that can appear inside a paragraph
-export type InlineContent = TextContent | HardBreak;
+export type InlineContent = TextContent | HardBreak | FootnoteAnchor;
 
 // Paragraph block
 export interface ParagraphBlock {
@@ -38,7 +46,7 @@ export interface HeaderBlock {
   attrs: {
     level: 1 | 2 | 3 | 4 | 5 | 6;
   };
-  content: TextContent[];
+  content: InlineContent[];
 }
 
 // List item blocks (Tiptap format)
@@ -106,6 +114,15 @@ export interface PaywallBlock {
   type: "paywall";
 }
 
+// Footnote block displayed at the end of a Substack document
+export interface FootnoteBlock {
+  type: "footnote";
+  attrs: {
+    number: number;
+  };
+  content: SubstackBlock[];
+}
+
 // Captioned image block (for images with captions)
 export interface CaptionedImageBlock {
   type: "captionedImage";
@@ -134,7 +151,8 @@ export type SubstackBlock =
   | ImageBlock
   | CaptionedImageBlock
   | HorizontalRuleBlock
-  | PaywallBlock;
+  | PaywallBlock
+  | FootnoteBlock;
 
 // Document structure
 export interface SubstackDocument {

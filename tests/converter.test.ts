@@ -168,6 +168,416 @@ describe("MarkdownConverter", () => {
     });
   });
 
+  describe("footnotes", () => {
+    it("should convert a reference and definition to native Substack nodes", () => {
+      const result = converter.convert(
+        "A claim[^42] follows.\n\n[^42]: Supporting detail.",
+      );
+
+      expect(result).toEqual({
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "A claim" },
+              { type: "footnoteAnchor", attrs: { number: 1 } },
+              { type: "text", text: " follows." },
+            ],
+          },
+          {
+            type: "footnote",
+            attrs: { number: 1 },
+            content: [
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "Supporting detail." }],
+              },
+            ],
+          },
+        ],
+      });
+    });
+
+    it("should number named footnotes by reference order and append them last", () => {
+      const markdown = `First[^book] then[^study].
+
+[^study]: Study definition.
+[^book]: Book definition.
+
+After the definitions.`;
+      const result = converter.convert(markdown);
+
+      expect(result.content.map((block) => block.type)).toEqual([
+        "paragraph",
+        "paragraph",
+        "footnote",
+        "footnote",
+      ]);
+      expect(result.content[0]).toMatchObject({
+        content: [
+          { type: "text", text: "First" },
+          { type: "footnoteAnchor", attrs: { number: 1 } },
+          { type: "text", text: " then" },
+          { type: "footnoteAnchor", attrs: { number: 2 } },
+          { type: "text", text: "." },
+        ],
+      });
+      expect(result.content[2]).toMatchObject({
+        type: "footnote",
+        attrs: { number: 1 },
+        content: [{ content: [{ text: "Book definition." }] }],
+      });
+      expect(result.content[3]).toMatchObject({
+        type: "footnote",
+        attrs: { number: 2 },
+        content: [{ content: [{ text: "Study definition." }] }],
+      });
+    });
+
+    it("should create a unique anchor and block for repeated references", () => {
+      const result = converter.convert(
+        "One[^note] two[^note].\n\n[^note]: Repeated detail.",
+      );
+      const paragraph = result.content[0];
+
+      expect(paragraph).toMatchObject({ type: "paragraph" });
+      if (paragraph?.type === "paragraph") {
+        expect(
+          paragraph.content.filter((node) => node.type === "footnoteAnchor"),
+        ).toEqual([
+          { type: "footnoteAnchor", attrs: { number: 1 } },
+          { type: "footnoteAnchor", attrs: { number: 2 } },
+        ]);
+      }
+      expect(result.content.slice(1)).toEqual([
+        {
+          type: "footnote",
+          attrs: { number: 1 },
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "Repeated detail." }],
+            },
+          ],
+        },
+        {
+          type: "footnote",
+          attrs: { number: 2 },
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "Repeated detail." }],
+            },
+          ],
+        },
+      ]);
+    });
+
+    it("should convert Obsidian inline footnotes", () => {
+      const result = converter.convert("A thought^[An inline **note**.]");
+
+      expect(result.content[0]).toMatchObject({
+        type: "paragraph",
+        content: [
+          { type: "text", text: "A thought" },
+          { type: "footnoteAnchor", attrs: { number: 1 } },
+        ],
+      });
+      expect(result.content[1]).toMatchObject({
+        type: "footnote",
+        attrs: { number: 1 },
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "An inline " },
+              { type: "text", text: "note", marks: [{ type: "strong" }] },
+              { type: "text", text: "." },
+            ],
+          },
+        ],
+      });
+    });
+
+    it("should preserve links inside Obsidian inline footnotes", () => {
+      const result = converter.convert(
+        "Claim^[See [source](https://example.com).] tail.",
+      );
+
+      expect(result.content[0]).toMatchObject({
+        type: "paragraph",
+        content: [
+          { type: "text", text: "Claim" },
+          { type: "footnoteAnchor", attrs: { number: 1 } },
+          { type: "text", text: " tail." },
+        ],
+      });
+      expect(result.content[1]).toMatchObject({
+        type: "footnote",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "See " },
+              {
+                type: "text",
+                text: "source",
+                marks: [
+                  {
+                    type: "link",
+                    attrs: { href: "https://example.com" },
+                  },
+                ],
+              },
+              { type: "text", text: "." },
+            ],
+          },
+        ],
+      });
+    });
+
+    it("should convert references nested inside emphasis", () => {
+      const result = converter.convert(
+        "**Bold claim[^note]** and *italic claim[^note]*.\n\n[^note]: Detail.",
+      );
+      const paragraph = result.content[0];
+
+      if (paragraph?.type === "paragraph") {
+        expect(paragraph.content).toEqual([
+          {
+            type: "text",
+            text: "Bold claim",
+            marks: [{ type: "strong" }],
+          },
+          { type: "footnoteAnchor", attrs: { number: 1 } },
+          { type: "text", text: " and " },
+          {
+            type: "text",
+            text: "italic claim",
+            marks: [{ type: "em" }],
+          },
+          { type: "footnoteAnchor", attrs: { number: 2 } },
+          { type: "text", text: "." },
+        ]);
+      }
+      expect(result.content.slice(1).map((block) => block.type)).toEqual([
+        "footnote",
+        "footnote",
+      ]);
+    });
+
+    it("should preserve multiline and multiparagraph definitions", () => {
+      const markdown = `Claim[^detail].
+
+[^detail]: First line
+  continued line.
+
+  Second paragraph.`;
+      const result = converter.convert(markdown);
+      const footnote = result.content[1];
+
+      expect(footnote).toMatchObject({
+        type: "footnote",
+        attrs: { number: 1 },
+      });
+      if (footnote?.type === "footnote") {
+        expect(footnote.content).toEqual([
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "First line" },
+              { type: "hardBreak" },
+              { type: "text", text: "continued line." },
+            ],
+          },
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "Second paragraph." }],
+          },
+        ]);
+      }
+    });
+
+    it("should preserve inline formatting inside definitions", () => {
+      const result = converter.convert(
+        "Claim[^source].\n\n[^source]: **Bold**, *italic*, `code`, and [link](https://example.com).",
+      );
+      const footnote = result.content[1];
+
+      if (footnote?.type === "footnote") {
+        const paragraph = footnote.content[0];
+        if (paragraph?.type === "paragraph") {
+          expect(paragraph.content).toEqual(
+            expect.arrayContaining([
+              { type: "text", text: "Bold", marks: [{ type: "strong" }] },
+              { type: "text", text: "italic", marks: [{ type: "em" }] },
+              { type: "text", text: "code", marks: [{ type: "code" }] },
+              {
+                type: "text",
+                text: "link",
+                marks: [
+                  {
+                    type: "link",
+                    attrs: { href: "https://example.com" },
+                  },
+                ],
+              },
+            ]),
+          );
+        }
+      }
+    });
+
+    it("should leave unresolved references literal and drop unused definitions", () => {
+      const result = converter.convert(
+        "Dangling[^missing].\n\n[^unused]: Hidden detail.",
+      );
+
+      expect(result).toEqual({
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "Dangling[^missing]." }],
+          },
+        ],
+      });
+    });
+
+    it("should ignore footnote syntax inside fenced and inline code", () => {
+      const fenced = converter.convert("```\n[^1]: not a note\ncode [^1]\n```");
+      const inline = converter.convert(
+        "`code [^1]`\n\n[^1]: Unreferenced note.",
+      );
+
+      expect(fenced.content).toEqual([
+        {
+          type: "codeBlock",
+          content: [{ type: "text", text: "[^1]: not a note\ncode [^1]" }],
+        },
+      ]);
+      expect(inline.content).toEqual([
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "code [^1]", marks: [{ type: "code" }] },
+          ],
+        },
+      ]);
+    });
+
+    it("should not extract definitions from tilde-fenced code", () => {
+      const result = converter.convert(`~~~
+[^hidden]: should stay code
+inside [^hidden]
+~~~
+
+Outside [^hidden].`);
+      const serialized = JSON.stringify(result);
+
+      expect(serialized).not.toContain("footnoteAnchor");
+      expect(result.content.some((block) => block.type === "footnote")).toBe(
+        false,
+      );
+      expect(serialized).toContain("[^hidden]: should stay code");
+      expect(serialized).toContain("Outside [^hidden].");
+    });
+
+    it("should convert references inside blockquotes", () => {
+      const result = converter.convert(
+        "> Quoted claim[^note]\n\n[^note]: Quoted detail.",
+      );
+
+      expect(result.content[0]).toMatchObject({
+        type: "blockquote",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "Quoted claim" },
+              { type: "footnoteAnchor", attrs: { number: 1 } },
+            ],
+          },
+        ],
+      });
+      expect(result.content[1]).toMatchObject({
+        type: "footnote",
+        attrs: { number: 1 },
+      });
+    });
+
+    it("should preserve escaped reference and inline markers", () => {
+      const result = converter.convert(
+        "Escaped \\[^1] and \\^[inline].\n\n[^1]: Hidden detail.",
+      );
+
+      expect(result.content).toEqual([
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "Escaped [^1] and ^[inline]." }],
+        },
+      ]);
+    });
+
+    it("should reset footnote numbering for every conversion", () => {
+      const markdown = "Claim[^note].\n\n[^note]: Detail.";
+
+      expect(converter.convert(markdown).content[0]).toMatchObject({
+        content: expect.arrayContaining([
+          { type: "footnoteAnchor", attrs: { number: 1 } },
+        ]),
+      });
+      expect(converter.convert(markdown).content[0]).toMatchObject({
+        content: expect.arrayContaining([
+          { type: "footnoteAnchor", attrs: { number: 1 } },
+        ]),
+      });
+    });
+
+    it("should convert references in nested list items", () => {
+      const result = converter.convert(
+        "- Parent\n  - Item[^note]\n\n[^note]: List detail.",
+      );
+
+      expect(result.content[0]).toMatchObject({
+        type: "bulletList",
+        content: [
+          {
+            type: "listItem",
+            content: [
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "Parent" }],
+              },
+              {
+                type: "bulletList",
+                content: [
+                  {
+                    type: "listItem",
+                    content: [
+                      {
+                        type: "paragraph",
+                        content: [
+                          { type: "text", text: "Item" },
+                          { type: "footnoteAnchor", attrs: { number: 1 } },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+      expect(result.content[1]).toMatchObject({
+        type: "footnote",
+        attrs: { number: 1 },
+      });
+    });
+  });
+
   describe("code blocks", () => {
     it("should convert code block without language", () => {
       const result = converter.convert("```\nconst x = 1;\n```");

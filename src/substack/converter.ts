@@ -5,6 +5,7 @@
 
 import {
   TextContent,
+  TextMark,
   InlineContent,
   ParagraphBlock,
   HeaderBlock,
@@ -15,6 +16,8 @@ import {
   BlockquoteBlock,
   ImageBlock,
   HorizontalRuleBlock,
+  FootnoteAnchor,
+  FootnoteBlock,
   SubstackBlock,
   SubstackDocument
 } from "./types";
@@ -23,6 +26,24 @@ import {
 const ESCAPED_ASTERISK = "\x00ESCAPED_ASTERISK\x00";
 const ESCAPED_BRACKET_OPEN = "\x00ESCAPED_BRACKET_OPEN\x00";
 const ESCAPED_BRACKET_CLOSE = "\x00ESCAPED_BRACKET_CLOSE\x00";
+const ESCAPED_CARET = "\x00ESCAPED_CARET\x00";
+const INLINE_FOOTNOTE_BRACKET_CLOSE =
+  "\x00INLINE_FOOTNOTE_BRACKET_CLOSE\x00";
+
+interface CodeFence {
+  marker: "`" | "~";
+  length: number;
+}
+
+interface FootnoteContext {
+  definitions: Map<string, string>;
+  references: string[];
+}
+
+interface ExtractedFootnotes {
+  markdown: string;
+  definitions: Map<string, string>;
+}
 
 interface ParsedListLine {
   lineIndex: number;
@@ -52,7 +73,22 @@ class BlockBuilder {
     return { type: "hardBreak" };
   }
 
-  header(text: string, level: number): HeaderBlock {
+  footnoteAnchor(number: number): FootnoteAnchor {
+    return {
+      type: "footnoteAnchor",
+      attrs: { number }
+    };
+  }
+
+  footnote(number: number, content: SubstackBlock[]): FootnoteBlock {
+    return {
+      type: "footnote",
+      attrs: { number },
+      content: content.length > 0 ? content : [this.paragraph([])]
+    };
+  }
+
+  header(content: InlineContent[], level: number): HeaderBlock {
     if (level < 1 || level > 6) {
       throw new Error("Header level must be between 1 and 6");
     }
@@ -60,7 +96,7 @@ class BlockBuilder {
     return {
       type: "heading",
       attrs: { level: level as 1 | 2 | 3 | 4 | 5 | 6 },
-      content: [{ type: "text", text }]
+      content
     };
   }
 
@@ -96,7 +132,7 @@ class BlockBuilder {
     return block;
   }
 
-  blockquote(content: string): BlockquoteBlock {
+  blockquote(content: InlineContent[]): BlockquoteBlock {
     return {
       type: "blockquote",
       content: [this.paragraph(content)]
@@ -113,14 +149,6 @@ class BlockBuilder {
     return {
       type: "image2",
       attrs
-    };
-  }
-
-  link(linkText: string, href: string): TextContent {
-    return {
-      type: "text",
-      text: linkText,
-      marks: [{ type: "link", attrs: { href } }]
     };
   }
 
@@ -169,6 +197,29 @@ export class MarkdownConverter {
       return [];
     }
 
+    const extracted = this.extractFootnoteDefinitions(markdown);
+    const footnotes: FootnoteContext = {
+      definitions: extracted.definitions,
+      references: []
+    };
+    const blocks = this.parseBlocks(extracted.markdown, footnotes);
+
+    // Substack expects a one-to-one, sequential anchor/block pair for every
+    // reference. Repeated Markdown references therefore duplicate the block.
+    for (let i = 0; i < footnotes.references.length; i++) {
+      const definition = footnotes.references[i] ?? "";
+      blocks.push(
+        this.builder.footnote(i + 1, this.parseBlocks(definition))
+      );
+    }
+
+    return blocks;
+  }
+
+  private parseBlocks(
+    markdown: string,
+    footnotes?: FootnoteContext
+  ): SubstackBlock[] {
     const blocks: SubstackBlock[] = [];
     const lines = markdown.split("\n");
     let i = 0;
@@ -198,7 +249,7 @@ export class MarkdownConverter {
 
       // Check for headers
       if (line.startsWith("#")) {
-        const block = this.parseHeader(line);
+        const block = this.parseHeader(line, footnotes);
         if (block) {
           blocks.push(block);
           i++;
@@ -215,7 +266,7 @@ export class MarkdownConverter {
 
       // Check for blockquote
       if (line.startsWith(">")) {
-        const result = this.parseBlockquote(lines, i);
+        const result = this.parseBlockquote(lines, i, footnotes);
         if (result.block) {
           blocks.push(result.block);
         }
@@ -225,7 +276,7 @@ export class MarkdownConverter {
 
       // Check for lists
       if (/^(\*|-|\+|\d+\.)\s/.test(line.trim())) {
-        const result = this.parseList(lines, i);
+        const result = this.parseList(lines, i, footnotes);
         if (result.block) {
           blocks.push(result.block);
         }
@@ -234,7 +285,7 @@ export class MarkdownConverter {
       }
 
       // Default to paragraph
-      const result = this.parseParagraph(lines, i);
+      const result = this.parseParagraph(lines, i, footnotes);
       if (result.block) {
         blocks.push(result.block);
       }
@@ -244,11 +295,118 @@ export class MarkdownConverter {
     return blocks;
   }
 
-  private parseHeader(line: string): HeaderBlock | null {
+  /**
+   * Extract Obsidian/GFM footnote definitions without touching fenced code.
+   * Continuation lines use Obsidian's two-space indentation convention.
+   */
+  private extractFootnoteDefinitions(markdown: string): ExtractedFootnotes {
+    const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+    const bodyLines: string[] = [];
+    const definitions = new Map<string, string>();
+    let codeFence: CodeFence | null = null;
+    let i = 0;
+
+    while (i < lines.length) {
+      const line = lines[i] ?? "";
+      const trimmedLine = line.trim();
+      const fenceRun = trimmedLine.match(/^(`{3,}|~{3,})/)?.[1];
+
+      if (codeFence) {
+        if (
+          fenceRun &&
+          fenceRun[0] === codeFence.marker &&
+          fenceRun.length >= codeFence.length &&
+          !trimmedLine.slice(fenceRun.length).trim()
+        ) {
+          codeFence = null;
+        }
+        bodyLines.push(line);
+        i++;
+        continue;
+      }
+
+      if (fenceRun) {
+        codeFence = {
+          marker: fenceRun[0] as "`" | "~",
+          length: fenceRun.length
+        };
+        bodyLines.push(line);
+        i++;
+        continue;
+      }
+
+      const match = line.match(
+        /^[ \t]{0,3}\[\^([^\]\n]+)\]:[ \t]*(.*)$/
+      );
+
+      if (!match || !match[1]) {
+        bodyLines.push(line);
+        i++;
+        continue;
+      }
+
+      const label = this.normalizeFootnoteLabel(match[1]);
+      const definitionLines = [match[2] ?? ""];
+      let nextIndex = i + 1;
+
+      while (nextIndex < lines.length) {
+        const continuationLine = lines[nextIndex] ?? "";
+        const continuation = continuationLine.match(/^(?: {2,}|\t)(.*)$/);
+        if (continuation) {
+          definitionLines.push(continuation[1] ?? "");
+          nextIndex++;
+          continue;
+        }
+
+        if (!continuationLine.trim()) {
+          let followingIndex = nextIndex;
+          while (
+            followingIndex < lines.length &&
+            !(lines[followingIndex] ?? "").trim()
+          ) {
+            followingIndex++;
+          }
+
+          const followingLine = lines[followingIndex] ?? "";
+          if (/^(?: {2,}|\t)/.test(followingLine)) {
+            while (nextIndex < followingIndex) {
+              definitionLines.push("");
+              nextIndex++;
+            }
+            continue;
+          }
+        }
+
+        break;
+      }
+
+      if (label && !definitions.has(label)) {
+        definitions.set(label, definitionLines.join("\n").trim());
+      }
+
+      // Preserve a block boundary where the definition was removed.
+      bodyLines.push("");
+      i = nextIndex;
+    }
+
+    return {
+      markdown: bodyLines.join("\n"),
+      definitions
+    };
+  }
+
+  private normalizeFootnoteLabel(label: string): string {
+    return label.trim().toLowerCase();
+  }
+
+  private parseHeader(
+    line: string,
+    footnotes?: FootnoteContext
+  ): HeaderBlock | null {
     const match = line.match(/^(#{1,6})\s+(.+)$/);
     if (match && match[1] && match[2]) {
       const level = match[1].length;
-      const content = match[2].trim();
+      const content = this.parseInlineFormatting(match[2].trim(), footnotes);
       return this.builder.header(content, level);
     }
     return null;
@@ -288,7 +446,8 @@ export class MarkdownConverter {
 
   private parseBlockquote(
     lines: string[],
-    start: number
+    start: number,
+    footnotes?: FootnoteContext
   ): { block: BlockquoteBlock | null; nextIndex: number } {
     const quoteLines: string[] = [];
     let i = start;
@@ -305,7 +464,12 @@ export class MarkdownConverter {
 
     if (quoteLines.length > 0) {
       const quoteText = quoteLines.join(" ");
-      return { block: this.builder.blockquote(quoteText), nextIndex: i };
+      return {
+        block: this.builder.blockquote(
+          this.parseInlineFormatting(quoteText, footnotes)
+        ),
+        nextIndex: i
+      };
     }
 
     return { block: null, nextIndex: start + 1 };
@@ -313,7 +477,8 @@ export class MarkdownConverter {
 
   private parseList(
     lines: string[],
-    start: number
+    start: number,
+    footnotes?: FootnoteContext
   ): { block: BulletListBlock | OrderedListBlock | null; nextIndex: number } {
     const listLines: ParsedListLine[] = [];
     let i = start;
@@ -371,7 +536,8 @@ export class MarkdownConverter {
       listLines,
       0,
       firstListLine.markerIndent,
-      firstListLine.ordered
+      firstListLine.ordered,
+      footnotes
     );
     const unconsumedLine = listLines[parsedList.nextItem];
 
@@ -410,7 +576,8 @@ export class MarkdownConverter {
     lines: ParsedListLine[],
     start: number,
     minimumIndent: number,
-    ordered: boolean
+    ordered: boolean,
+    footnotes?: FootnoteContext
   ): { block: ListBlock; nextItem: number } {
     const items: ListItemBlock[] = [];
     let i = start;
@@ -426,7 +593,7 @@ export class MarkdownConverter {
       }
 
       const listItem = this.builder.listItem(
-        this.parseInlineFormatting(line.content)
+        this.parseInlineFormatting(line.content, footnotes)
       );
       i++;
 
@@ -440,7 +607,8 @@ export class MarkdownConverter {
           lines,
           i,
           line.contentIndent,
-          nestedLine.ordered
+          nestedLine.ordered,
+          footnotes
         );
         listItem.content.push(nestedList.block);
         i = nestedList.nextItem;
@@ -457,7 +625,8 @@ export class MarkdownConverter {
 
   private parseParagraph(
     lines: string[],
-    start: number
+    start: number,
+    footnotes?: FootnoteContext
   ): { block: ParagraphBlock | ImageBlock | null; nextIndex: number } {
     const paragraphLines: string[] = [];
     let i = start;
@@ -509,7 +678,7 @@ export class MarkdownConverter {
         const line = paragraphLines[j];
         if (line === undefined) continue;
 
-        const lineContent = this.parseInlineFormatting(line);
+        const lineContent = this.parseInlineFormatting(line, footnotes);
         content.push(...lineContent);
 
         // Add hardBreak between lines (not after the last line)
@@ -524,14 +693,19 @@ export class MarkdownConverter {
     return { block: null, nextIndex: start + 1 };
   }
 
-  private parseInlineFormatting(text: string): TextContent[] {
+  private parseInlineFormatting(
+    text: string,
+    footnotes?: FootnoteContext
+  ): InlineContent[] {
     // Handle escaped characters
-    const processedText = text
+    const escapedText = text
       .replace(/\\\*/g, ESCAPED_ASTERISK)
       .replace(/\\\[/g, ESCAPED_BRACKET_OPEN)
-      .replace(/\\\]/g, ESCAPED_BRACKET_CLOSE);
+      .replace(/\\\]/g, ESCAPED_BRACKET_CLOSE)
+      .replace(/\\\^/g, ESCAPED_CARET);
+    const processedText = this.protectInlineFootnoteBrackets(escapedText);
 
-    const elements: TextContent[] = [];
+    const elements: InlineContent[] = [];
     let remaining = processedText;
 
     const patterns: Array<{ regex: RegExp; type: string }> = [
@@ -539,7 +713,9 @@ export class MarkdownConverter {
       { regex: /\*\*([^*]+)\*\*/, type: "bold" },
       { regex: /\*([^*]+)\*/, type: "italic" },
       { regex: /\[([^\]]+)\]\(([^)]+)\)/, type: "link" },
-      { regex: /`([^`]+)`/, type: "code" }
+      { regex: /`([^`]+)`/, type: "code" },
+      { regex: /\[\^([^\]\n]+)\]/, type: "footnote_reference" },
+      { regex: /\^\[([^\]\n]+)\]/, type: "inline_footnote" }
     ];
 
     while (remaining) {
@@ -569,29 +745,38 @@ export class MarkdownConverter {
         switch (nextType) {
         case "bold_italic":
           elements.push(
-            this.restoreEscapedChars(
-              this.builder.text(nextMatch[1] ?? "", ["strong", "em"])
+            ...this.applyMarks(
+              this.parseInlineFormatting(nextMatch[1] ?? "", footnotes),
+              [{ type: "strong" }, { type: "em" }]
             )
           );
           break;
         case "bold":
           elements.push(
-            this.restoreEscapedChars(
-              this.builder.text(nextMatch[1] ?? "", ["strong"])
+            ...this.applyMarks(
+              this.parseInlineFormatting(nextMatch[1] ?? "", footnotes),
+              [{ type: "strong" }]
             )
           );
           break;
         case "italic":
           elements.push(
-            this.restoreEscapedChars(
-              this.builder.text(nextMatch[1] ?? "", ["em"])
+            ...this.applyMarks(
+              this.parseInlineFormatting(nextMatch[1] ?? "", footnotes),
+              [{ type: "em" }]
             )
           );
           break;
         case "link":
           elements.push(
-            this.restoreEscapedChars(
-              this.builder.link(nextMatch[1] ?? "", nextMatch[2] ?? "")
+            ...this.applyMarks(
+              this.parseInlineFormatting(nextMatch[1] ?? "", footnotes),
+              [
+                {
+                  type: "link",
+                  attrs: { href: nextMatch[2] ?? "" }
+                }
+              ]
             )
           );
           break;
@@ -601,6 +786,42 @@ export class MarkdownConverter {
               this.builder.text(nextMatch[1] ?? "", ["code"])
             )
           );
+          break;
+        case "footnote_reference": {
+          const label = this.normalizeFootnoteLabel(nextMatch[1] ?? "");
+          const definition = footnotes?.definitions.get(label);
+          if (definition !== undefined && footnotes) {
+            footnotes.references.push(definition);
+            elements.push(
+              this.builder.footnoteAnchor(footnotes.references.length)
+            );
+          } else {
+            elements.push(
+              this.restoreEscapedChars(
+                this.builder.text(nextMatch[0])
+              )
+            );
+          }
+          break;
+        }
+        case "inline_footnote":
+          if (footnotes) {
+            footnotes.references.push(
+              (nextMatch[1] ?? "").replace(
+                new RegExp(INLINE_FOOTNOTE_BRACKET_CLOSE, "g"),
+                "]"
+              )
+            );
+            elements.push(
+              this.builder.footnoteAnchor(footnotes.references.length)
+            );
+          } else {
+            elements.push(
+              this.restoreEscapedChars(
+                this.builder.text(nextMatch[0])
+              )
+            );
+          }
           break;
         }
 
@@ -614,7 +835,93 @@ export class MarkdownConverter {
       }
     }
 
-    return elements.length > 0 ? elements : [{ type: "text", text: "" }];
+    return elements.length > 0
+      ? this.coalescePlainText(elements)
+      : [{ type: "text", text: "" }];
+  }
+
+  /**
+   * Protect closing brackets nested inside Obsidian inline footnotes so the
+   * inline matcher can include Markdown links and other bracketed content.
+   */
+  private protectInlineFootnoteBrackets(text: string): string {
+    let protectedText = "";
+    let cursor = 0;
+
+    while (cursor < text.length) {
+      const start = text.indexOf("^[", cursor);
+      if (start === -1) {
+        protectedText += text.slice(cursor);
+        break;
+      }
+
+      let depth = 1;
+      let end = -1;
+      let content = "";
+
+      for (let i = start + 2; i < text.length; i++) {
+        const character = text[i] ?? "";
+        if (character === "[") {
+          depth++;
+          content += character;
+        } else if (character === "]") {
+          depth--;
+          if (depth === 0) {
+            end = i;
+            break;
+          }
+          content += INLINE_FOOTNOTE_BRACKET_CLOSE;
+        } else {
+          content += character;
+        }
+      }
+
+      if (end === -1) {
+        protectedText += text.slice(cursor);
+        break;
+      }
+
+      protectedText += `${text.slice(cursor, start)}^[${content}]`;
+      cursor = end + 1;
+    }
+
+    return protectedText;
+  }
+
+  private applyMarks(
+    elements: InlineContent[],
+    marks: TextMark[]
+  ): InlineContent[] {
+    return elements.map((element) => {
+      if (element.type !== "text") {
+        return element;
+      }
+
+      return {
+        ...element,
+        marks: [...(element.marks ?? []), ...marks]
+      };
+    });
+  }
+
+  private coalescePlainText(elements: InlineContent[]): InlineContent[] {
+    const merged: InlineContent[] = [];
+
+    for (const element of elements) {
+      const previous = merged[merged.length - 1];
+      if (
+        element.type === "text" &&
+        previous?.type === "text" &&
+        !element.marks &&
+        !previous.marks
+      ) {
+        previous.text += element.text;
+      } else {
+        merged.push(element);
+      }
+    }
+
+    return merged;
   }
 
   private restoreEscapedChars(element: TextContent): TextContent {
@@ -622,7 +929,9 @@ export class MarkdownConverter {
       element.text = element.text
         .replace(new RegExp(ESCAPED_ASTERISK, "g"), "*")
         .replace(new RegExp(ESCAPED_BRACKET_OPEN, "g"), "[")
-        .replace(new RegExp(ESCAPED_BRACKET_CLOSE, "g"), "]");
+        .replace(new RegExp(ESCAPED_BRACKET_CLOSE, "g"), "]")
+        .replace(new RegExp(ESCAPED_CARET, "g"), "^")
+        .replace(new RegExp(INLINE_FOOTNOTE_BRACKET_CLOSE, "g"), "]");
     }
     return element;
   }

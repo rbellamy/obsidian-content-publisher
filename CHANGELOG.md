@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Native Substack footnotes from Obsidian reference (`[^label]`) and inline (`^[note]`) syntax.
+
 ### Fixed
 
 - Send Substack image uploads as the JSON payload required by the current endpoint.

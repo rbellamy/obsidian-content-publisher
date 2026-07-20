@@ -66,7 +66,6 @@
 
 ### Substack
 - [ ] Import Substack posts → Obsidian
-- [ ] Footnotes support
 - [ ] Markdown tables support
 
 ---

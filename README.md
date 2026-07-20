@@ -18,7 +18,7 @@
 
 | Platform | Status | Features |
 |----------|--------|----------|
-| **Substack** | ✅ | Draft/publish, images, audience targeting, sections |
+| **Substack** | ✅ | Draft/publish, images, footnotes, audience targeting, sections |
 | **WordPress** | ✅ | Multi-server, categories, tags, Rank Math SEO, Polylang |
 | **LinkedIn** | ✅ | Text/article posts, draft support, editable preview |
 
@@ -34,6 +34,7 @@ See [PLATFORMS.md](./docs/PLATFORMS.md) for detailed setup and frontmatter docum
 - **Multi-Publication** — Manage multiple Substack publications
 - **Audience Control** — Target everyone, paid-only, free-only, or founding members
 - **Tags & Sections** — Organize posts with tags and publication sections
+- **Native Footnotes** — Convert Obsidian reference and inline footnotes to Substack
 
 ### WordPress
 - **Multi-Server** — Configure multiple WordPress sites (production, staging, etc.)
