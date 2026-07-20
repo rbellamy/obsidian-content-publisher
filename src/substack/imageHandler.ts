@@ -1,4 +1,4 @@
-import { TFile, Vault } from "obsidian";
+import { MetadataCache, TFile, Vault } from "obsidian";
 import { SubstackAPI } from "./api";
 import {
   ImageReference,
@@ -27,11 +27,18 @@ export class ImageHandler {
   private api: SubstackAPI;
   private vault: Vault;
   private logger: ILogger;
+  private metadataCache: MetadataCache | null;
 
-  constructor(api: SubstackAPI, vault: Vault, logger: ILogger) {
+  constructor(
+    api: SubstackAPI,
+    vault: Vault,
+    logger: ILogger,
+    metadataCache: MetadataCache | null = null
+  ) {
     this.api = api;
     this.vault = vault;
     this.logger = logger;
+    this.metadataCache = metadataCache;
   }
 
   /**
@@ -262,15 +269,65 @@ export class ImageHandler {
 
   /**
    * Resolve wikilink path to vault path
-   * Obsidian wikilinks are relative to vault root, not to the current file
+   * Obsidian wikilinks can be:
+   * 1. Full path from vault root: _Assets/Images/photo.png
+   * 2. Just a filename: photo.png (Obsidian searches the vault)
    */
-  resolveWikiLinkPath(wikiPath: string, _basePath: string): string {
-    // Wikilinks in Obsidian are always relative to vault root
-    // So we just return the path as-is (removing any leading /)
-    if (wikiPath.startsWith("/")) {
-      return wikiPath.substring(1);
+  resolveWikiLinkPath(wikiPath: string, basePath: string): string {
+    // Remove leading slash if present
+    const cleanPath = wikiPath.startsWith("/") ? wikiPath.substring(1) : wikiPath;
+
+    // First try: exact path from vault root
+    const exactFile = this.vault.getAbstractFileByPath(cleanPath);
+    if (exactFile && exactFile instanceof TFile) {
+      return cleanPath;
     }
-    return wikiPath;
+
+    // Second try: use Obsidian's source-aware resolver. It handles aliases,
+    // relative paths, and duplicate filenames using the note's location.
+    const sourcePath = basePath
+      ? `${basePath}/__content-publisher__.md`
+      : "__content-publisher__.md";
+    const linkedFile = this.metadataCache?.getFirstLinkpathDest(
+      cleanPath,
+      sourcePath
+    );
+    if (linkedFile) {
+      this.logger.debug(
+        `Resolved wikilink through metadata cache: ${wikiPath} -> ${linkedFile.path}`
+      );
+      return linkedFile.path;
+    }
+
+    // Third try: resolve relative to the source note's folder. This keeps the
+    // handler deterministic when the metadata cache is unavailable in tests.
+    const relativePath = this.resolveImagePath(cleanPath, basePath);
+    const relativeFile = this.vault.getAbstractFileByPath(relativePath);
+    if (relativeFile && relativeFile instanceof TFile) {
+      return relativePath;
+    }
+
+    // Last try: use a unique filename match anywhere in the vault.
+    const fileName = cleanPath.split("/").pop() || cleanPath;
+    const allFiles = this.vault.getFiles();
+    const matchingFiles = allFiles.filter((file) => file.name === fileName);
+
+    if (matchingFiles.length === 1 && matchingFiles[0]) {
+      const matchingFile = matchingFiles[0];
+      this.logger.debug(
+        `Resolved wikilink by filename search: ${wikiPath} -> ${matchingFile.path}`
+      );
+      return matchingFile.path;
+    }
+
+    if (matchingFiles.length > 1) {
+      this.logger.warn(
+        `Could not resolve ambiguous image wikilink: ${wikiPath}`
+      );
+    }
+
+    // Fallback: return original path (will likely fail but error will be logged)
+    return cleanPath;
   }
 
   /**

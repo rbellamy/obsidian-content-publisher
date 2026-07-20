@@ -390,7 +390,7 @@ describe("SubstackAPI", () => {
       api = new SubstackAPI("substack.sid=test123");
     });
 
-    it("should call image endpoint with base64 data URI", async () => {
+    it("should POST a base64 data URI as JSON to the image endpoint", async () => {
       vi.mocked(requestUrl).mockResolvedValueOnce(
         mockResponse(200, {
           id: "img-123",
@@ -402,16 +402,27 @@ describe("SubstackAPI", () => {
         }),
       );
 
-      const imageData = new ArrayBuffer(5000);
+      const imageData = new Uint8Array([1, 2, 3]).buffer;
       await api.uploadImage("mypub", imageData, "photo.png", "image/png");
 
       expect(requestUrl).toHaveBeenCalledWith(
         expect.objectContaining({
           url: "https://mypub.substack.com/api/v1/image",
           method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Cookie: "substack.sid=test123",
+          },
           throw: false,
         }),
       );
+
+      const call = vi.mocked(requestUrl).mock.calls[0];
+      const callArg = call?.[0] as { body?: string };
+
+      expect(JSON.parse(callArg.body || "{}")).toEqual({
+        image: "data:image/png;base64,AQID",
+      });
     });
 
     it("should return success with CDN URL on successful upload", async () => {
@@ -471,7 +482,7 @@ describe("SubstackAPI", () => {
       expect(result.error).toContain("401");
     });
 
-    it("should use form-urlencoded content type", async () => {
+    it("should use JSON content type", async () => {
       vi.mocked(requestUrl).mockResolvedValueOnce(mockResponse(200, {}));
 
       await api.uploadImage(
@@ -484,9 +495,7 @@ describe("SubstackAPI", () => {
       const call = vi.mocked(requestUrl).mock.calls[0];
       const callArg = call?.[0] as { headers?: Record<string, string> };
 
-      expect(callArg.headers?.["Content-Type"]).toBe(
-        "application/x-www-form-urlencoded",
-      );
+      expect(callArg.headers?.["Content-Type"]).toBe("application/json");
     });
 
     it("should include cookie in request headers", async () => {

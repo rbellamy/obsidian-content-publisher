@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { ImageHandler } from "../src/substack/imageHandler";
 import { SubstackAPI } from "../src/substack/api";
-import { Vault, TFile } from "obsidian";
+import { MetadataCache, Vault, TFile } from "obsidian";
 
 // Mock TFile class for creating test instances
 class MockTFile {
@@ -58,7 +58,12 @@ const mockLogger = {
 // Mock Vault
 const createMockVault = () => ({
   getAbstractFileByPath: vi.fn(),
+  getFiles: vi.fn(),
   readBinary: vi.fn(),
+});
+
+const createMockMetadataCache = () => ({
+  getFirstLinkpathDest: vi.fn(),
 });
 
 // Mock API
@@ -70,15 +75,18 @@ describe("ImageHandler", () => {
   let imageHandler: ImageHandler;
   let mockVault: ReturnType<typeof createMockVault>;
   let mockApi: ReturnType<typeof createMockApi>;
+  let mockMetadataCache: ReturnType<typeof createMockMetadataCache>;
 
   beforeEach(() => {
     vi.clearAllMocks();
     mockVault = createMockVault();
     mockApi = createMockApi();
+    mockMetadataCache = createMockMetadataCache();
     imageHandler = new ImageHandler(
       mockApi as unknown as SubstackAPI,
       mockVault as unknown as Vault,
       mockLogger,
+      mockMetadataCache as unknown as MetadataCache,
     );
   });
 
@@ -245,6 +253,92 @@ More text
         "notes\\folder",
       );
       expect(result).toBe("notes/folder/images/photo.png");
+    });
+  });
+
+  describe("resolveWikiLinkPath", () => {
+    it("should resolve a filename to a nested vault attachment", () => {
+      const nestedFile = createMockFile(
+        "attachments/nested/photo.png",
+        "photo.png",
+        5000,
+      );
+      mockVault.getAbstractFileByPath.mockReturnValue(null);
+      mockVault.getFiles.mockReturnValue([nestedFile]);
+
+      const result = imageHandler.resolveWikiLinkPath("photo.png", "notes");
+
+      expect(result).toBe("attachments/nested/photo.png");
+      expect(mockLogger.debug).toHaveBeenCalledWith(
+        "Resolved wikilink by filename search: photo.png -> attachments/nested/photo.png",
+      );
+    });
+
+    it("should prefer an exact vault path over a filename match", () => {
+      const exactFile = createMockFile("images/photo.png", "photo.png", 5000);
+      const duplicateFile = createMockFile(
+        "attachments/photo.png",
+        "photo.png",
+        5000,
+      );
+      mockVault.getAbstractFileByPath.mockReturnValue(exactFile);
+      mockVault.getFiles.mockReturnValue([duplicateFile]);
+
+      const result = imageHandler.resolveWikiLinkPath(
+        "images/photo.png",
+        "notes",
+      );
+
+      expect(result).toBe("images/photo.png");
+      expect(mockVault.getFiles).not.toHaveBeenCalled();
+    });
+
+    it("should use Obsidian resolution for duplicate filenames", () => {
+      const intendedFile = createMockFile(
+        "notes/attachments/photo.png",
+        "photo.png",
+        5000,
+      );
+      const otherFile = createMockFile(
+        "archive/photo.png",
+        "photo.png",
+        5000,
+      );
+      mockVault.getAbstractFileByPath.mockReturnValue(null);
+      mockMetadataCache.getFirstLinkpathDest.mockReturnValue(intendedFile);
+      mockVault.getFiles.mockReturnValue([otherFile, intendedFile]);
+
+      const result = imageHandler.resolveWikiLinkPath("photo.png", "notes");
+
+      expect(result).toBe("notes/attachments/photo.png");
+      expect(mockMetadataCache.getFirstLinkpathDest).toHaveBeenCalledWith(
+        "photo.png",
+        "notes/__content-publisher__.md",
+      );
+      expect(mockVault.getFiles).not.toHaveBeenCalled();
+    });
+
+    it("should not guess when a filename-only wikilink is ambiguous", () => {
+      const firstFile = createMockFile(
+        "first/photo.png",
+        "photo.png",
+        5000,
+      );
+      const secondFile = createMockFile(
+        "second/photo.png",
+        "photo.png",
+        5000,
+      );
+      mockVault.getAbstractFileByPath.mockReturnValue(null);
+      mockMetadataCache.getFirstLinkpathDest.mockReturnValue(null);
+      mockVault.getFiles.mockReturnValue([firstFile, secondFile]);
+
+      const result = imageHandler.resolveWikiLinkPath("photo.png", "notes");
+
+      expect(result).toBe("photo.png");
+      expect(mockLogger.warn).toHaveBeenCalledWith(
+        "Could not resolve ambiguous image wikilink: photo.png",
+      );
     });
   });
 

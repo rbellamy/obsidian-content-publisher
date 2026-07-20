@@ -254,15 +254,12 @@ export class SubstackAPI {
     const base64 = activeWindow.btoa(binary);
     const dataUri = `data:${mimeType};base64,${base64}`;
 
-    // Substack expects form-urlencoded with "image" field containing data URI
+    // Substack expects JSON with an "image" field containing the data URI
     const response = await requestUrl({
       url: `https://${publication}.substack.com/api/v1/image`,
       method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        Cookie: this.cookie
-      },
-      body: `image=${encodeURIComponent(dataUri)}`,
+      headers: this.getHeaders(),
+      body: JSON.stringify({ image: dataUri }),
       throw: false
     });
 
