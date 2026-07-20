@@ -2,10 +2,12 @@ import { requestUrl, RequestUrlResponse } from "obsidian";
 import {
   SubstackDocument,
   SubstackDraftPayload,
+  SubstackDraftResponse,
   SubstackSection,
   SubstackAudience,
   ImageUploadResult
 } from "./types";
+import { normalizeDraftId } from "./draftResolver";
 
 export class SubstackAPI {
   private cookie: string;
@@ -186,7 +188,7 @@ export class SubstackAPI {
     return response;
   }
 
-  async listDrafts(publication: string): Promise<RequestUrlResponse> {
+  async listDrafts(publication: string): Promise<SubstackDraftResponse[]> {
     const response = await requestUrl({
       url: `${this.getBaseUrl(publication)}/drafts`,
       method: "GET",
@@ -194,7 +196,71 @@ export class SubstackAPI {
       throw: false
     });
 
-    return response;
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(`Failed to list Substack drafts (HTTP ${response.status})`);
+    }
+
+    return this.parseDraftList(response.json as unknown);
+  }
+
+  private parseDraftList(payload: unknown): SubstackDraftResponse[] {
+    let drafts: unknown[];
+
+    if (Array.isArray(payload)) {
+      drafts = payload;
+    } else if (this.isRecord(payload) && Array.isArray(payload.posts)) {
+      if (
+        payload.hasMore === true ||
+        (payload.nextCursor !== undefined && payload.nextCursor !== null)
+      ) {
+        throw new Error(
+          "Substack returned a paginated draft list that cannot be resolved safely"
+        );
+      }
+      drafts = payload.posts;
+    } else {
+      throw new Error("Substack returned an invalid draft list");
+    }
+
+    return drafts.map((value, index) => this.parseDraft(value, index));
+  }
+
+  private parseDraft(value: unknown, index: number): SubstackDraftResponse {
+    if (!this.isRecord(value)) {
+      throw new Error(`Substack returned an invalid draft at index ${index}`);
+    }
+
+    const id = normalizeDraftId(value.id);
+    if (!id) {
+      throw new Error(`Substack returned an invalid draft at index ${index}`);
+    }
+    if (
+      value.draft_title !== undefined &&
+      value.draft_title !== null &&
+      typeof value.draft_title !== "string"
+    ) {
+      throw new Error(`Substack returned an invalid draft at index ${index}`);
+    }
+    if (
+      value.is_published !== undefined &&
+      typeof value.is_published !== "boolean"
+    ) {
+      throw new Error(`Substack returned an invalid draft at index ${index}`);
+    }
+
+    const draft: SubstackDraftResponse = {
+      id,
+      draft_title:
+        typeof value.draft_title === "string" ? value.draft_title : null
+    };
+    if (typeof value.is_published === "boolean") {
+      draft.is_published = value.is_published;
+    }
+    return draft;
+  }
+
+  private isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === "object" && value !== null;
   }
 
   async updateDraft(

@@ -208,7 +208,7 @@ describe("SubstackAPI", () => {
 
     it("should call correct list drafts endpoint", async () => {
       vi.mocked(requestUrl).mockResolvedValueOnce(
-        mockResponse(200, [{ id: "draft-1" }, { id: "draft-2" }]),
+        mockResponse(200, { posts: [] }),
       );
 
       await api.listDrafts("mypub");
@@ -226,14 +226,94 @@ describe("SubstackAPI", () => {
       );
     });
 
-    it("should return response with drafts list", async () => {
-      const drafts = [{ id: "draft-1" }, { id: "draft-2" }];
-      vi.mocked(requestUrl).mockResolvedValueOnce(mockResponse(200, drafts));
+    it("should normalize the live posts envelope and numeric IDs", async () => {
+      vi.mocked(requestUrl).mockResolvedValueOnce(
+        mockResponse(200, {
+          posts: [
+            {
+              id: 123,
+              draft_title: "First",
+              is_published: false,
+            },
+            {
+              id: 456,
+              draft_title: "Published",
+              is_published: true,
+            },
+          ],
+          hasMore: false,
+          nextCursor: null,
+        }),
+      );
 
-      const response = await api.listDrafts("mypub");
+      const drafts = await api.listDrafts("mypub");
 
-      expect(response.status).toBe(200);
-      expect(response.json).toEqual(drafts);
+      expect(drafts).toEqual([
+        { id: "123", draft_title: "First", is_published: false },
+        { id: "456", draft_title: "Published", is_published: true },
+      ]);
+    });
+
+    it("should accept the legacy root-array response", async () => {
+      vi.mocked(requestUrl).mockResolvedValueOnce(
+        mockResponse(200, [{ id: "draft-1", draft_title: "First" }]),
+      );
+
+      await expect(api.listDrafts("mypub")).resolves.toEqual([
+        { id: "draft-1", draft_title: "First" },
+      ]);
+    });
+
+    it("should reject malformed and incomplete draft lists", async () => {
+      vi.mocked(requestUrl)
+        .mockResolvedValueOnce(mockResponse(200, {}))
+        .mockResolvedValueOnce(
+          mockResponse(200, {
+            posts: [{ id: null, draft_title: "Broken" }],
+          }),
+        );
+
+      await expect(api.listDrafts("mypub")).rejects.toThrow(
+        "invalid draft list",
+      );
+      await expect(api.listDrafts("mypub")).rejects.toThrow(
+        "invalid draft at index 0",
+      );
+    });
+
+    it("should accept unrelated untitled drafts", async () => {
+      vi.mocked(requestUrl).mockResolvedValueOnce(
+        mockResponse(200, {
+          posts: [
+            { id: 123, draft_title: null, is_published: false },
+            { id: 456, is_published: false },
+          ],
+          hasMore: false,
+          nextCursor: null,
+        }),
+      );
+
+      await expect(api.listDrafts("mypub")).resolves.toEqual([
+        { id: "123", draft_title: null, is_published: false },
+        { id: "456", draft_title: null, is_published: false },
+      ]);
+    });
+
+    it("should fail closed when the response is paginated", async () => {
+      vi.mocked(requestUrl)
+        .mockResolvedValueOnce(
+          mockResponse(200, { posts: [], hasMore: true, nextCursor: null }),
+        )
+        .mockResolvedValueOnce(
+          mockResponse(200, { posts: [], nextCursor: "next" }),
+        );
+
+      await expect(api.listDrafts("mypub")).rejects.toThrow(
+        "paginated draft list",
+      );
+      await expect(api.listDrafts("mypub")).rejects.toThrow(
+        "paginated draft list",
+      );
     });
   });
 
@@ -520,24 +600,20 @@ describe("SubstackAPI", () => {
       api = new SubstackAPI("substack.sid=test123");
     });
 
-    it("should return 401 response for invalid cookie", async () => {
+    it("should reject a 401 draft-list response", async () => {
       vi.mocked(requestUrl).mockResolvedValueOnce(
         mockResponse(401, { error: "Unauthorized" }),
       );
 
-      const response = await api.listDrafts("mypub");
-
-      expect(response.status).toBe(401);
+      await expect(api.listDrafts("mypub")).rejects.toThrow("HTTP 401");
     });
 
-    it("should return 403 response for forbidden access", async () => {
+    it("should reject a 403 draft-list response", async () => {
       vi.mocked(requestUrl).mockResolvedValueOnce(
         mockResponse(403, { error: "Forbidden" }),
       );
 
-      const response = await api.listDrafts("mypub");
-
-      expect(response.status).toBe(403);
+      await expect(api.listDrafts("mypub")).rejects.toThrow("HTTP 403");
     });
 
     it("should return 500 response for server error", async () => {

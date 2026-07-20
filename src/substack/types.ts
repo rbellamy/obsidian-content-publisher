@@ -208,14 +208,15 @@ export interface SubstackFrontmatter {
 // API response types
 export interface SubstackDraftResponse {
   id: string;
-  title: string;
-  subtitle: string;
-  slug: string;
-  post_date: string;
-  audience: string;
-  draft_title: string;
-  draft_subtitle: string;
-  draft_body: SubstackDocument;
+  draft_title: string | null;
+  is_published?: boolean;
+  title?: string | null;
+  subtitle?: string | null;
+  slug?: string;
+  post_date?: string;
+  audience?: string;
+  draft_subtitle?: string;
+  draft_body?: SubstackDocument | string;
 }
 
 export interface SubstackPublishResponse {

@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Send Substack image uploads as the JSON payload required by the current endpoint.
 - Resolve filename-only image embeds through Obsidian's metadata cache, including nested folders and duplicate filenames.
 - Preserve nested Markdown list hierarchy in Substack drafts.
+- Reuse and persist existing Substack draft IDs instead of creating duplicate drafts on repeat saves.
 
 ## [2.4.0] - 2026-05-16
 

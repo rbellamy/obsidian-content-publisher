@@ -7,9 +7,13 @@ import {
   SubstackAudience,
   SubstackSection,
   SubstackFrontmatter,
-  SubstackDraftResponse,
   SubstackDraftPayload
 } from "./types";
+import {
+  normalizeDraftId,
+  resolveExistingDraft,
+  type DraftResolution
+} from "./draftResolver";
 import {
   isBilingualContent,
   parseBilingualContent,
@@ -28,6 +32,11 @@ export interface PostComposerDefaults {
   onWordPressLinkPreferenceChange?: (value: boolean) => void;
 }
 
+type DraftIdFrontmatterKey =
+  | "substack_draft_id"
+  | "substack_draft_id_fr"
+  | "substack_draft_id_en";
+
 export class SubstackPostComposer extends Modal {
   private api: SubstackAPI;
   private publications: string[];
@@ -45,6 +54,7 @@ export class SubstackPostComposer extends Modal {
   private draftButton: HTMLButtonElement | null = null;
   private activeFile: TFile | null = null;
   private frontmatter: SubstackFrontmatter = {};
+  private pendingDraftIds: Partial<Record<DraftIdFrontmatterKey, string>> = {};
   private defaults: PostComposerDefaults;
   private addWordPressLink: boolean = false;
 
@@ -482,8 +492,9 @@ export class SubstackPostComposer extends Modal {
       if (typeof fm.substack_url === "string") {
         parsed.substack_url = fm.substack_url;
       }
-      if (typeof fm.substack_draft_id === "string") {
-        parsed.substack_draft_id = fm.substack_draft_id;
+      const draftId = normalizeDraftId(fm.substack_draft_id);
+      if (draftId) {
+        parsed.substack_draft_id = draftId;
       }
       if (typeof fm.wordpress_url === "string") {
         parsed.wordpress_url = fm.wordpress_url;
@@ -499,11 +510,13 @@ export class SubstackPostComposer extends Modal {
       if (typeof fm.substack_url_en === "string") {
         parsed.substack_url_en = fm.substack_url_en;
       }
-      if (typeof fm.substack_draft_id_fr === "string") {
-        parsed.substack_draft_id_fr = fm.substack_draft_id_fr;
+      const frenchDraftId = normalizeDraftId(fm.substack_draft_id_fr);
+      if (frenchDraftId) {
+        parsed.substack_draft_id_fr = frenchDraftId;
       }
-      if (typeof fm.substack_draft_id_en === "string") {
-        parsed.substack_draft_id_en = fm.substack_draft_id_en;
+      const englishDraftId = normalizeDraftId(fm.substack_draft_id_en);
+      if (englishDraftId) {
+        parsed.substack_draft_id_en = englishDraftId;
       }
       if (typeof fm.wordpress_url_fr === "string") {
         parsed.wordpress_url_fr = fm.wordpress_url_fr;
@@ -727,70 +740,51 @@ export class SubstackPostComposer extends Modal {
     return `📖 Lire sur mon site : ${links.join(" | ")}\n\n---`;
   }
 
-  /**
-   * Find an existing draft by title or ID
-   * @returns Draft ID if found, null otherwise
-   */
-  private async findExistingDraft(): Promise<string | null> {
-    try {
-      // For bilingual content, check language-specific draft ID first
-      const draftIdToCheck = this.isBilingual
-        ? (this.selectedLanguage === "fr"
-          ? this.frontmatter.substack_draft_id_fr
-          : this.frontmatter.substack_draft_id_en)
-        : this.frontmatter.substack_draft_id;
+  private getDraftIdFrontmatterKey(): DraftIdFrontmatterKey {
+    if (!this.isBilingual) {
+      return "substack_draft_id";
+    }
+    return this.selectedLanguage === "fr"
+      ? "substack_draft_id_fr"
+      : "substack_draft_id_en";
+  }
 
-      if (draftIdToCheck) {
+  private getStoredDraftId(): string | undefined {
+    const key = this.getDraftIdFrontmatterKey();
+    return this.pendingDraftIds[key] ?? this.frontmatter[key];
+  }
+
+  /**
+   * Resolve an existing draft by its persisted ID or exact title.
+   * Returns null only after Substack confirms that no matching draft exists.
+   */
+  private async findExistingDraft(): Promise<DraftResolution | null> {
+    try {
+      const storedDraftId = this.getStoredDraftId();
+      if (storedDraftId) {
         this.logger.debug("Found draft ID in frontmatter", {
-          draftId: draftIdToCheck,
+          draftId: storedDraftId,
           language: this.isBilingual ? this.selectedLanguage : "n/a"
         });
-
-        // Verify the draft still exists
-        const verifyResponse = await this.api.getDraft(
-          this.selectedPublication,
-          draftIdToCheck
-        );
-
-        if (verifyResponse.status === 200) {
-          return draftIdToCheck;
-        } else {
-          this.logger.warn("Draft ID in frontmatter no longer exists", {
-            draftId: draftIdToCheck,
-            status: verifyResponse.status
-          });
-        }
       }
 
-      // If no valid draft ID in frontmatter, check for draft with same title
-      const draftsResponse = await this.api.listDrafts(this.selectedPublication);
+      const resolution = await resolveExistingDraft(this.api, {
+        publication: this.selectedPublication,
+        title: this.title,
+        storedDraftId
+      });
 
-      if (draftsResponse.status !== 200 || !draftsResponse.json) {
-        this.logger.warn("Failed to list drafts", {
-          status: draftsResponse.status
+      if (resolution) {
+        this.logger.debug("Found existing draft", {
+          draftId: resolution.id,
+          source: resolution.source,
+          title: this.title
         });
-        return null;
       }
-
-      const drafts = draftsResponse.json as SubstackDraftResponse[];
-
-      // Search for a draft with matching title
-      const matchingDraft = drafts.find(
-        (draft) => draft.draft_title === this.title
-      );
-
-      if (matchingDraft) {
-        this.logger.debug("Found existing draft by title", {
-          draftId: matchingDraft.id,
-          title: matchingDraft.draft_title
-        });
-        return matchingDraft.id;
-      }
-
-      return null;
+      return resolution;
     } catch (error) {
       this.logger.warn("Error finding existing draft", error);
-      return null;
+      throw error;
     }
   }
 
@@ -798,33 +792,36 @@ export class SubstackPostComposer extends Modal {
    * Update frontmatter with draft ID
    */
   private async updateFrontmatterWithDraftId(draftId: string): Promise<void> {
-    if (!this.activeFile) {
-      this.logger.warn("No active file to update frontmatter");
+    const key = this.getDraftIdFrontmatterKey();
+    if (this.frontmatter[key] === draftId && !this.pendingDraftIds[key]) {
       return;
+    }
+
+    this.pendingDraftIds[key] = draftId;
+    if (!this.activeFile) {
+      const message = "No active file available to record the Substack draft ID";
+      this.logger.error(message);
+      throw new Error(message);
     }
 
     try {
       await this.app.fileManager.processFrontMatter(
         this.activeFile,
         (frontmatter: Record<string, unknown>) => {
-          // Use language-specific key for bilingual content
-          if (this.isBilingual) {
-            const key = this.selectedLanguage === "fr"
-              ? "substack_draft_id_fr"
-              : "substack_draft_id_en";
-            frontmatter[key] = draftId;
-          } else {
-            frontmatter.substack_draft_id = draftId;
-          }
+          frontmatter[key] = draftId;
         }
       );
+      this.frontmatter[key] = draftId;
+      delete this.pendingDraftIds[key];
       this.logger.info("Updated frontmatter with draft ID", {
         draftId,
         language: this.isBilingual ? this.selectedLanguage : "n/a"
       });
     } catch (error) {
       this.logger.error("Failed to update frontmatter with draft ID", error);
-      // Don't throw - this is a non-critical feature
+      throw new Error(
+        `Substack saved draft ${draftId}, but its ID could not be recorded in the note`
+      );
     }
   }
 
@@ -844,12 +841,13 @@ export class SubstackPostComposer extends Modal {
       const body = this.converter.convert(content);
 
       // Check if we should update an existing draft
-      const existingDraftId = await this.findExistingDraft();
+      const existingDraft = await this.findExistingDraft();
 
       let draftId: string | undefined;
       let isUpdate = false;
 
-      if (existingDraftId) {
+      if (existingDraft) {
+        const existingDraftId = existingDraft.id;
         // Update existing draft
         this.logger.debug("Updating existing Substack draft", {
           publication: this.selectedPublication,
@@ -905,10 +903,17 @@ export class SubstackPostComposer extends Modal {
 
         if (response.status === 200 || response.status === 201) {
           const respJson = response.json as { id?: unknown } | undefined;
-          draftId = typeof respJson?.id === "string" ? respJson.id : undefined;
+          draftId = normalizeDraftId(respJson?.id) ?? undefined;
+          if (!draftId) {
+            throw new Error("Invalid response from Substack: missing draft ID");
+          }
         } else {
           throw new Error(this.getErrorMessage(response.status));
         }
+      }
+
+      if (draftId) {
+        await this.updateFrontmatterWithDraftId(draftId);
       }
 
       // Set section if selected
@@ -918,11 +923,6 @@ export class SubstackPostComposer extends Modal {
           draftId,
           this.selectedSectionId
         );
-      }
-
-      // Update frontmatter with draft ID (if not already present or if new draft)
-      if (draftId && !isUpdate) {
-        await this.updateFrontmatterWithDraftId(draftId);
       }
 
       const actionText = isUpdate ? "updated" : "created";
@@ -962,11 +962,12 @@ export class SubstackPostComposer extends Modal {
       const body = this.converter.convert(content);
 
       // Check if we should update an existing draft or create new one
-      const existingDraftId = await this.findExistingDraft();
+      const existingDraft = await this.findExistingDraft();
 
       let draftId: string | undefined;
 
-      if (existingDraftId) {
+      if (existingDraft) {
+        const existingDraftId = existingDraft.id;
         // Update existing draft
         this.logger.debug("Updating existing draft before publishing", {
           draftId: existingDraftId
@@ -1011,14 +1012,13 @@ export class SubstackPostComposer extends Modal {
         }
 
         const draftRespJson = draftResponse.json as { id?: unknown } | undefined;
-        draftId = typeof draftRespJson?.id === "string" ? draftRespJson.id : undefined;
+        draftId = normalizeDraftId(draftRespJson?.id) ?? undefined;
         if (!draftId) {
           throw new Error("Invalid response from Substack: missing draft ID");
         }
-
-        // Update frontmatter with draft ID for new drafts
-        await this.updateFrontmatterWithDraftId(draftId);
       }
+
+      await this.updateFrontmatterWithDraftId(draftId);
 
       // Set section if selected
       if (this.selectedSectionId !== null) {
