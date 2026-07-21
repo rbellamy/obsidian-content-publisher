@@ -63,6 +63,9 @@ export interface BulletListBlock {
 
 export interface OrderedListBlock {
   type: "orderedList";
+  attrs?: {
+    start: number;
+  };
   content: ListItemBlock[];
 }
 

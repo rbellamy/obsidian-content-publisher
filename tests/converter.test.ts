@@ -638,6 +638,479 @@ Outside [^hidden].`);
       }
     });
 
+    it("should preserve a non-default ordered list start", () => {
+      const result = converter.convert("42. Answer\n43. Next");
+
+      expect(result.content).toMatchObject([
+        {
+          type: "orderedList",
+          attrs: { start: 42 },
+          content: [{ type: "listItem" }, { type: "listItem" }],
+        },
+      ]);
+    });
+
+    it("should omit the default ordered list start", () => {
+      const result = converter.convert("1. First\n9. Second");
+      const list = result.content[0];
+
+      expect(list?.type).toBe("orderedList");
+      expect(list).not.toHaveProperty("attrs");
+    });
+
+    it("should normalize zero and zero-padded ordered list starts", () => {
+      const zeroBased = converter.convert("0. Zero\n1. One");
+      const zeroPadded = converter.convert("003. Three\n004. Four");
+
+      expect(zeroBased.content[0]).toMatchObject({
+        type: "orderedList",
+        attrs: { start: 0 },
+      });
+      expect(zeroPadded.content[0]).toMatchObject({
+        type: "orderedList",
+        attrs: { start: 3 },
+      });
+    });
+
+    it("should reject ordered list markers longer than nine digits", () => {
+      const result = converter.convert("1234567890. Not a list item");
+
+      expect(result.content).toMatchObject([
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "1234567890. Not a list item" }],
+        },
+      ]);
+    });
+
+    it("should preserve a nested ordered list start", () => {
+      const result = converter.convert(
+        "- Parent\n  7. Seventh\n  8. Eighth\n- Sibling",
+      );
+
+      expect(result.content).toMatchObject([
+        {
+          type: "bulletList",
+          content: [
+            {
+              type: "listItem",
+              content: [
+                { type: "paragraph" },
+                {
+                  type: "orderedList",
+                  attrs: { start: 7 },
+                  content: [{ type: "listItem" }, { type: "listItem" }],
+                },
+              ],
+            },
+            { type: "listItem" },
+          ],
+        },
+      ]);
+    });
+
+    it("should support parenthesized ordered list markers", () => {
+      const result = converter.convert(
+        "3) Third\n4) Fourth\n   8) Nested eighth\n5) Fifth",
+      );
+
+      expect(result.content).toMatchObject([
+        {
+          type: "orderedList",
+          attrs: { start: 3 },
+          content: [
+            { type: "listItem" },
+            {
+              type: "listItem",
+              content: [
+                { type: "paragraph" },
+                {
+                  type: "orderedList",
+                  attrs: { start: 8 },
+                  content: [{ type: "listItem" }],
+                },
+              ],
+            },
+            { type: "listItem" },
+          ],
+        },
+      ]);
+    });
+
+    it("should recognize a parenthesized list after paragraph text", () => {
+      const result = converter.convert("Introduction\n1) First\n2) Second");
+
+      expect(result.content.map((block) => block.type)).toEqual([
+        "paragraph",
+        "orderedList",
+      ]);
+    });
+
+    it("should separate ordered lists when their delimiters change", () => {
+      const result = converter.convert("1. Dot\n2) Parenthesized");
+
+      expect(result.content).toMatchObject([
+        { type: "orderedList", content: [{ type: "listItem" }] },
+        {
+          type: "orderedList",
+          attrs: { start: 2 },
+          content: [{ type: "listItem" }],
+        },
+      ]);
+    });
+
+    it("should keep blank-separated continuation paragraphs in the list item", () => {
+      const result = converter.convert(
+        "1. Root\n\n   continued paragraph\n   on another line\n2. Next",
+      );
+
+      expect(result.content).toMatchObject([
+        {
+          type: "orderedList",
+          content: [
+            {
+              type: "listItem",
+              content: [
+                {
+                  type: "paragraph",
+                  content: [{ type: "text", text: "Root" }],
+                },
+                {
+                  type: "paragraph",
+                  content: [
+                    {
+                      type: "text",
+                      text: "continued paragraph on another line",
+                    },
+                  ],
+                },
+              ],
+            },
+            {
+              type: "listItem",
+              content: [
+                {
+                  type: "paragraph",
+                  content: [{ type: "text", text: "Next" }],
+                },
+              ],
+            },
+          ],
+        },
+      ]);
+    });
+
+    it("should keep lazy continuation text in the current paragraph", () => {
+      const result = converter.convert(
+        "1. First line\nlazy continuation\n2. Next",
+      );
+
+      expect(result.content).toMatchObject([
+        {
+          type: "orderedList",
+          content: [
+            {
+              content: [
+                {
+                  type: "paragraph",
+                  content: [
+                    {
+                      type: "text",
+                      text: "First line lazy continuation",
+                    },
+                  ],
+                },
+              ],
+            },
+            { type: "listItem" },
+          ],
+        },
+      ]);
+    });
+
+    it("should keep a hashtag-only line as lazy continuation text", () => {
+      const result = converter.convert("1. Topic\n#tag\n2. Next");
+      const list = result.content[0];
+      if (list?.type !== "orderedList") {
+        throw new Error("Expected an ordered list");
+      }
+
+      expect(list.content[0]).toMatchObject({
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "Topic #tag" }],
+          },
+        ],
+      });
+    });
+
+    it("should leave unindented text after a blank outside the list", () => {
+      const result = converter.convert("1. Item\n\nOutside paragraph");
+
+      expect(result.content.map((block) => block.type)).toEqual([
+        "orderedList",
+        "paragraph",
+      ]);
+    });
+
+    it("should not move a continuation across root list boundaries", () => {
+      const result = converter.convert("- A\n100. B\n\n  continuation");
+
+      expect(result.content.map((block) => block.type)).toEqual([
+        "bulletList",
+        "orderedList",
+        "paragraph",
+      ]);
+      const bulletList = result.content[0];
+      if (bulletList?.type !== "bulletList") {
+        throw new Error("Expected a bullet list");
+      }
+      expect(bulletList.content[0]?.content).toHaveLength(1);
+    });
+
+    it("should not move a continuation to an earlier ordered sibling", () => {
+      const result = converter.convert("1. A\n100. B\n\n   outside");
+      const list = result.content[0];
+      if (list?.type !== "orderedList") {
+        throw new Error("Expected an ordered list");
+      }
+
+      expect(result.content.map((block) => block.type)).toEqual([
+        "orderedList",
+        "paragraph",
+      ]);
+      expect(list.content[0]?.content).toHaveLength(1);
+      expect(list.content[1]?.content).toHaveLength(1);
+    });
+
+    it("should attach a continuation to the active multi-digit item", () => {
+      const result = converter.convert(
+        "1. A\n100. B\n\n     B continuation",
+      );
+      const list = result.content[0];
+      if (list?.type !== "orderedList") {
+        throw new Error("Expected an ordered list");
+      }
+
+      expect(list.content[1]?.content).toMatchObject([
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "B" }],
+        },
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "B continuation" }],
+        },
+      ]);
+    });
+
+    it("should preserve parent continuation order after a nested list", () => {
+      const result = converter.convert(
+        "- Parent\n  - Child\n\n  Parent continuation\n- Sibling",
+      );
+      const rootList = result.content[0];
+      if (rootList?.type !== "bulletList") {
+        throw new Error("Expected a root bullet list");
+      }
+
+      expect(rootList.content[0]?.content).toMatchObject([
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "Parent" }],
+        },
+        { type: "bulletList" },
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "Parent continuation" }],
+        },
+      ]);
+      expect(rootList.content).toHaveLength(2);
+    });
+
+    it("should keep lazy text in a parent continuation after a nested list", () => {
+      const result = converter.convert(
+        "- Parent\n  - Child\n\n  Parent continuation\nUnindented continuation\n- Sibling",
+      );
+      const rootList = result.content[0];
+      if (rootList?.type !== "bulletList") {
+        throw new Error("Expected a root bullet list");
+      }
+
+      expect(rootList.content[0]?.content).toMatchObject([
+        { type: "paragraph" },
+        {
+          type: "bulletList",
+          content: [
+            {
+              content: [
+                {
+                  type: "paragraph",
+                  content: [{ type: "text", text: "Child" }],
+                },
+              ],
+            },
+          ],
+        },
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "text",
+              text: "Parent continuation Unindented continuation",
+            },
+          ],
+        },
+      ]);
+    });
+
+    it("should keep an unblanked lazy line in the active child paragraph", () => {
+      const result = converter.convert(
+        "- Parent\n  - Child\n  Lazy child continuation\n- Sibling",
+      );
+      const rootList = result.content[0];
+      if (rootList?.type !== "bulletList") {
+        throw new Error("Expected a root bullet list");
+      }
+      const childList = rootList.content[0]?.content[1];
+      if (childList?.type !== "bulletList") {
+        throw new Error("Expected a child bullet list");
+      }
+
+      expect(childList.content[0]).toMatchObject({
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "Child Lazy child continuation" },
+            ],
+          },
+        ],
+      });
+    });
+
+    it("should parse footnotes in blank-separated list paragraphs", () => {
+      const result = converter.convert(
+        "1. Root\n\n   Continued with a note[^note]\n2. Next\n\n[^note]: Detail",
+      );
+      const list = result.content[0];
+      if (list?.type !== "orderedList") {
+        throw new Error("Expected an ordered list");
+      }
+      const continuation = list.content[0]?.content[1];
+
+      expect(continuation).toMatchObject({
+        type: "paragraph",
+        content: [
+          { type: "text", text: "Continued with a note" },
+          { type: "footnoteAnchor", attrs: { number: 1 } },
+        ],
+      });
+      expect(result.content.at(-1)).toMatchObject({
+        type: "footnote",
+        attrs: { number: 1 },
+      });
+    });
+
+    it("should number footnotes in nested list source order", () => {
+      const result = converter.convert(`- Parent[^parent]
+  - Child[^child]
+
+  Parent after[^after]
+- Sibling
+
+[^parent]: Parent note
+[^child]: Child note
+[^after]: After note`);
+      const rootList = result.content[0];
+      if (rootList?.type !== "bulletList") {
+        throw new Error("Expected a root bullet list");
+      }
+      const parentItem = rootList.content[0];
+      const parentParagraph = parentItem?.content[0];
+      const childList = parentItem?.content[1];
+      const afterParagraph = parentItem?.content[2];
+      if (
+        parentParagraph?.type !== "paragraph" ||
+        childList?.type !== "bulletList" ||
+        afterParagraph?.type !== "paragraph"
+      ) {
+        throw new Error("Expected parent, nested list, and continuation blocks");
+      }
+      const childParagraph = childList.content[0]?.content[0];
+      if (childParagraph?.type !== "paragraph") {
+        throw new Error("Expected a child paragraph");
+      }
+
+      expect(parentParagraph.content.at(-1)).toMatchObject({
+        type: "footnoteAnchor",
+        attrs: { number: 1 },
+      });
+      expect(childParagraph.content.at(-1)).toMatchObject({
+        type: "footnoteAnchor",
+        attrs: { number: 2 },
+      });
+      expect(afterParagraph.content.at(-1)).toMatchObject({
+        type: "footnoteAnchor",
+        attrs: { number: 3 },
+      });
+      expect(result.content.slice(-3)).toMatchObject([
+        { type: "footnote", attrs: { number: 1 } },
+        { type: "footnote", attrs: { number: 2 } },
+        { type: "footnote", attrs: { number: 3 } },
+      ]);
+    });
+
+    it("should use tab stops when a marker is followed by a tab", () => {
+      const result = converter.convert("-\tParent\n    - Child\n- Sibling");
+
+      expect(result.content).toMatchObject([
+        {
+          type: "bulletList",
+          content: [
+            {
+              type: "listItem",
+              content: [
+                { type: "paragraph" },
+                {
+                  type: "bulletList",
+                  content: [{ type: "listItem" }],
+                },
+              ],
+            },
+            { type: "listItem" },
+          ],
+        },
+      ]);
+    });
+
+    it("should use tab stops for mixed leading indentation", () => {
+      const result = converter.convert(
+        "- Root\n  \t1. Child\n       - Grandchild\n- Sibling",
+      );
+
+      const rootList = result.content[0];
+      if (rootList?.type !== "bulletList") {
+        throw new Error("Expected a root bullet list");
+      }
+      const childList = rootList.content[0]?.content[1];
+      if (childList?.type !== "orderedList") {
+        throw new Error("Expected a child ordered list");
+      }
+
+      expect(childList.content[0]).toMatchObject({
+        type: "listItem",
+        content: [
+          { type: "paragraph" },
+          {
+            type: "bulletList",
+            content: [{ type: "listItem" }],
+          },
+        ],
+      });
+      expect(rootList.content).toHaveLength(2);
+    });
+
     it("should handle inline formatting in list items", () => {
       const result = converter.convert("* **Bold** item\n* *Italic* item");
       const list = result.content[0];

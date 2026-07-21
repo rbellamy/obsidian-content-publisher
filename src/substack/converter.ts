@@ -45,12 +45,21 @@ interface ExtractedFootnotes {
   definitions: Map<string, string>;
 }
 
+type OrderedListDelimiter = "." | ")";
+
+interface ParsedListParagraph {
+  lineIndex: number;
+  content: string;
+}
+
 interface ParsedListLine {
   lineIndex: number;
   markerIndent: number;
   contentIndent: number;
   ordered: boolean;
-  content: string;
+  orderedDelimiter: OrderedListDelimiter | null;
+  orderedStart: number | null;
+  paragraphs: ParsedListParagraph[];
 }
 
 type ListBlock = BulletListBlock | OrderedListBlock;
@@ -100,10 +109,10 @@ class BlockBuilder {
     };
   }
 
-  listItem(content: InlineContent[]): ListItemBlock {
+  listItem(content: ListItemBlock["content"]): ListItemBlock {
     return {
       type: "listItem",
-      content: [this.paragraph(content)]
+      content
     };
   }
 
@@ -114,11 +123,15 @@ class BlockBuilder {
     };
   }
 
-  orderedList(items: ListItemBlock[]): OrderedListBlock {
-    return {
+  orderedList(items: ListItemBlock[], start: number): OrderedListBlock {
+    const list: OrderedListBlock = {
       type: "orderedList",
       content: items
     };
+    if (start !== 1) {
+      list.attrs = { start };
+    }
+    return list;
   }
 
   codeBlock(code: string, language: string = ""): CodeBlock {
@@ -275,7 +288,7 @@ export class MarkdownConverter {
       }
 
       // Check for lists
-      if (/^(\*|-|\+|\d+\.)\s/.test(line.trim())) {
+      if (this.parseListLine(line, i)) {
         const result = this.parseList(lines, i, footnotes);
         if (result.block) {
           blocks.push(result.block);
@@ -481,6 +494,8 @@ export class MarkdownConverter {
     footnotes?: FootnoteContext
   ): { block: BulletListBlock | OrderedListBlock | null; nextIndex: number } {
     const listLines: ParsedListLine[] = [];
+    const activeItems: ParsedListLine[] = [];
+    let activeParagraph: ParsedListParagraph | null = null;
     let i = start;
 
     while (i < lines.length) {
@@ -497,33 +512,68 @@ export class MarkdownConverter {
         }
 
         const nextLine = lines[nextIndex];
-        if (
-          nextLine === undefined ||
-          !this.parseListLine(nextLine, nextIndex)
-        ) {
+        if (nextLine === undefined) {
           break;
         }
 
-        i = nextIndex;
+        if (this.parseListLine(nextLine, nextIndex)) {
+          i = nextIndex;
+          continue;
+        }
+
+        if (this.startsStandaloneBlock(nextLine)) {
+          break;
+        }
+
+        const owner = this.findListContinuationOwner(activeItems, nextLine);
+        if (!owner) {
+          break;
+        }
+
+        const paragraph = {
+          lineIndex: nextIndex,
+          content: nextLine.trim()
+        };
+        owner.paragraphs.push(paragraph);
+        activeParagraph = paragraph;
+        i = nextIndex + 1;
         continue;
       }
 
       const parsedLine = this.parseListLine(line, i);
       if (!parsedLine) {
-        const previousLine = listLines[listLines.length - 1];
-        if (
-          previousLine &&
-          line.trim() &&
-          this.getIndentWidth(line) >= previousLine.contentIndent
-        ) {
-          previousLine.content += ` ${line.trim()}`;
-          i++;
-          continue;
+        if (!activeParagraph || this.startsStandaloneBlock(line)) {
+          break;
         }
+
+        activeParagraph.content += ` ${line.trim()}`;
+        i++;
+        continue;
+      }
+
+      while (
+        activeItems.length > 0 &&
+        parsedLine.markerIndent <
+          (activeItems[activeItems.length - 1]?.contentIndent ?? 0)
+      ) {
+        activeItems.pop();
+      }
+
+      const firstListLine = listLines[0];
+      if (
+        activeItems.length === 0 &&
+        firstListLine &&
+        (parsedLine.markerIndent < firstListLine.markerIndent ||
+          parsedLine.ordered !== firstListLine.ordered ||
+          (parsedLine.ordered &&
+            parsedLine.orderedDelimiter !== firstListLine.orderedDelimiter))
+      ) {
         break;
       }
 
       listLines.push(parsedLine);
+      activeItems.push(parsedLine);
+      activeParagraph = parsedLine.paragraphs[0] ?? null;
       i++;
     }
 
@@ -537,6 +587,7 @@ export class MarkdownConverter {
       0,
       firstListLine.markerIndent,
       firstListLine.ordered,
+      firstListLine.orderedDelimiter,
       footnotes
     );
     const unconsumedLine = listLines[parsedList.nextItem];
@@ -551,25 +602,75 @@ export class MarkdownConverter {
     line: string,
     lineIndex: number
   ): ParsedListLine | null {
-    const match = line.match(/^([ \t]*)((?:\d+\.)|[-+*])([ \t]+)(.+)$/);
+    const match = line.match(
+      /^([ \t]*)(\d{1,9}[.)]|[-+*])([ \t]+)(.+)$/
+    );
     if (!match || !match[2] || !match[4]) {
       return null;
     }
 
+    const marker = match[2];
+    const orderedMarker = marker.match(/^(\d{1,9})([.)])$/);
+    const orderedDelimiter = orderedMarker?.[2];
     const markerIndent = this.getIndentWidth(match[1] ?? "");
+    const markerEnd = markerIndent + marker.length;
+    const orderedStart = orderedMarker?.[1]
+      ? Number.parseInt(orderedMarker[1], 10)
+      : null;
+
     return {
       lineIndex,
       markerIndent,
-      contentIndent:
-        markerIndent + match[2].length + this.getIndentWidth(match[3] ?? ""),
-      ordered: /^\d+\.$/.test(match[2]),
-      content: match[4]
+      contentIndent: this.getIndentWidth(match[3] ?? "", markerEnd),
+      ordered: orderedMarker !== null,
+      orderedDelimiter:
+        orderedDelimiter === "." || orderedDelimiter === ")"
+          ? orderedDelimiter
+          : null,
+      orderedStart:
+        orderedStart !== null && Number.isSafeInteger(orderedStart)
+          ? orderedStart
+          : null,
+      paragraphs: [{ lineIndex, content: match[4] }]
     };
   }
 
-  private getIndentWidth(text: string): number {
+  private getIndentWidth(text: string, initialWidth = 0): number {
     const leadingWhitespace = text.match(/^[ \t]*/)?.[0] ?? "";
-    return leadingWhitespace.replace(/\t/g, "    ").length;
+    let width = initialWidth;
+
+    for (const character of leadingWhitespace) {
+      width += character === "\t" ? 4 - (width % 4) : 1;
+    }
+
+    return width;
+  }
+
+  private findListContinuationOwner(
+    lines: ParsedListLine[],
+    continuationLine: string
+  ): ParsedListLine | null {
+    const indentation = this.getIndentWidth(continuationLine);
+
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const candidate = lines[i];
+      if (candidate && indentation >= candidate.contentIndent) {
+        return candidate;
+      }
+    }
+
+    return null;
+  }
+
+  private startsStandaloneBlock(line: string): boolean {
+    const trimmedLine = line.trim();
+    return (
+      /^#{1,6}\s+/.test(line) ||
+      line.startsWith(">") ||
+      trimmedLine.startsWith("```") ||
+      /^(-{3,}|\*{3,}|_{3,})$/.test(trimmedLine) ||
+      /^!\[[^\]]*\]\([^\s)]+(?:\s+"[^"]+")?\)$/.test(trimmedLine)
+    );
   }
 
   private buildList(
@@ -577,6 +678,7 @@ export class MarkdownConverter {
     start: number,
     minimumIndent: number,
     ordered: boolean,
+    orderedDelimiter: OrderedListDelimiter | null,
     footnotes?: FootnoteContext
   ): { block: ListBlock; nextItem: number } {
     const items: ListItemBlock[] = [];
@@ -587,19 +689,45 @@ export class MarkdownConverter {
       if (
         !line ||
         line.markerIndent < minimumIndent ||
-        line.ordered !== ordered
+        line.ordered !== ordered ||
+        (ordered && line.orderedDelimiter !== orderedDelimiter)
       ) {
         break;
       }
 
-      const listItem = this.builder.listItem(
-        this.parseInlineFormatting(line.content, footnotes)
-      );
+      const firstParagraph = line.paragraphs[0];
+      if (!firstParagraph) {
+        break;
+      }
+      const itemContent: ListItemBlock["content"] = [
+        this.builder.paragraph(
+          this.parseInlineFormatting(firstParagraph.content, footnotes)
+        )
+      ];
+      let paragraphIndex = 1;
       i++;
 
-      while (i < lines.length) {
+      while (paragraphIndex < line.paragraphs.length || i < lines.length) {
+        const paragraph = line.paragraphs[paragraphIndex];
         const nestedLine = lines[i];
-        if (!nestedLine || nestedLine.markerIndent < line.contentIndent) {
+        const hasNestedList =
+          nestedLine !== undefined &&
+          nestedLine.markerIndent >= line.contentIndent;
+
+        if (
+          paragraph &&
+          (!hasNestedList || paragraph.lineIndex < nestedLine.lineIndex)
+        ) {
+          itemContent.push(
+            this.builder.paragraph(
+              this.parseInlineFormatting(paragraph.content, footnotes)
+            )
+          );
+          paragraphIndex++;
+          continue;
+        }
+
+        if (!hasNestedList || !nestedLine) {
           break;
         }
 
@@ -608,17 +736,18 @@ export class MarkdownConverter {
           i,
           line.contentIndent,
           nestedLine.ordered,
+          nestedLine.orderedDelimiter,
           footnotes
         );
-        listItem.content.push(nestedList.block);
+        itemContent.push(nestedList.block);
         i = nestedList.nextItem;
       }
 
-      items.push(listItem);
+      items.push(this.builder.listItem(itemContent));
     }
 
     const block = ordered
-      ? this.builder.orderedList(items)
+      ? this.builder.orderedList(items, lines[start]?.orderedStart ?? 1)
       : this.builder.unorderedList(items);
     return { block, nextItem: i };
   }
@@ -645,7 +774,7 @@ export class MarkdownConverter {
         line.startsWith("#") ||
         line.startsWith(">") ||
         trimmedLine.startsWith("```") ||
-        /^(\*|-|\+|\d+\.)\s/.test(trimmedLine) ||
+        this.parseListLine(line, i) !== null ||
         /^(-{3,}|\*{3,}|_{3,})$/.test(trimmedLine)
       ) {
         break;
